@@ -1,0 +1,344 @@
+"""Read-only Streamlit dashboard for browsing questionnaire submissions.
+
+Run with ``whale-auth-tools dashboard`` (extra arguments go to
+``streamlit run``) or ``streamlit run src/whale_auth_tools/dashboard.py``.
+
+Data source is chosen from the environment:
+
+* ``WHALE_AUTH_API_URL`` set: submissions are always fetched from that service
+  using ``WHALE_AUTH_API_TOKEN``. This is how the Helm chart runs it.
+* otherwise: the viewer picks a SQLite file (default ``DATABASE_PATH``) or
+  enters an API URL and token in the sidebar.
+
+Access: with ``OPENWEBUI_URL`` set, only Open WebUI administrators get in. The
+dashboard must then be served on Open WebUI's hostname (under a path) so the
+browser sends Open WebUI's session cookie; see ``open_webui_auth``.
+``OPENWEBUI_LOGIN_URL`` is where signed-out users are sent (default ``/auth``).
+``DASHBOARD_REQUIRE_LOGIN=true`` refuses to show data when ``OPENWEBUI_URL`` is
+not set; the Helm chart sets it whenever the dashboard is routed.
+"""
+
+from __future__ import annotations
+
+from datetime import date, timedelta
+import os
+from pathlib import Path
+
+import altair as alt
+import httpx
+import pandas as pd
+import streamlit as st
+
+from whale_auth_tools.open_webui_auth import (
+    SESSION_COOKIE,
+    OpenWebUIUnavailable,
+    SessionUser,
+    fetch_session_user,
+)
+from whale_auth_tools.models import PlannedUse, Position, SciLifeLabAffiliation, StoredSubmission
+from whale_auth_tools.store import QuestionnaireStore
+
+API_MAX_LIMIT = 500  # Server-side cap on GET /api/v1/questionnaire/submissions.
+BAR_COLOR = "#3b6fd8"
+
+
+def fetch_from_api(base_url: str, token: str, limit: int) -> list[StoredSubmission]:
+    response = httpx.get(
+        f"{base_url.rstrip('/')}/api/v1/questionnaire/submissions",
+        params={"limit": limit},
+        headers={"Authorization": f"Bearer {token}"},
+        timeout=15,
+    )
+    response.raise_for_status()
+    return [StoredSubmission.model_validate(item) for item in response.json()]
+
+
+def fetch_from_sqlite(database_path: Path, limit: int) -> list[StoredSubmission]:
+    if not database_path.exists():
+        raise FileNotFoundError(f"No database at {database_path}")
+    return QuestionnaireStore(database_path).list(limit)
+
+
+@st.cache_data(ttl=60, show_spinner="Loading submissions…")
+def load_submissions(source: str, location: str, token: str, limit: int) -> pd.DataFrame:
+    if source == "api":
+        submissions = fetch_from_api(location, token, limit)
+    else:
+        submissions = fetch_from_sqlite(Path(location), limit)
+    frame = pd.DataFrame(
+        [
+            {
+                "id": str(item.id),
+                "submitted_at": item.submitted_at,
+                "organisation": item.organisation,
+                "positions": [p.value for p in item.positions],
+                "position_other": item.position_other,
+                "affiliation": item.scilifelab_affiliation.value,
+                "affiliation_other": item.scilifelab_affiliation_other,
+                "planned_uses": [u.value for u in item.planned_uses],
+                "planned_use_other": item.planned_use_other,
+                "add_to_slack": item.add_to_slack,
+                "contact_email": item.contact_email,
+            }
+            for item in submissions
+        ]
+    )
+    if not frame.empty:
+        frame["submitted_at"] = pd.to_datetime(frame["submitted_at"], utc=True)
+    return frame
+
+
+ROW_HEIGHT = 32  # Pixels per category in horizontal bar charts.
+# Space Streamlit needs around the plot for the title and x axis (measured).
+CHROME_HEIGHT = 90
+COUNTS_CHROME_HEIGHT = 130  # Also has an x-axis title.
+MIN_DAYS = 14  # Shortest time span shown, so a single day is not one huge bar.
+
+
+def render_counts(container, counts: pd.Series, title: str) -> None:
+    """Horizontal bar chart of category counts, sorted by size.
+
+    The element height is set explicitly: Streamlit fits the chart into the
+    element, so letting it size itself squeezes few-category charts to nothing.
+    """
+
+    data = counts.rename_axis("category").reset_index(name="count")
+    plot_height = ROW_HEIGHT * max(len(data), 3)
+    chart = (
+        alt.Chart(data, title=title)
+        .mark_bar(color=BAR_COLOR, cornerRadiusEnd=4, size=ROW_HEIGHT * 0.65)
+        .encode(
+            x=alt.X("count:Q", title="Submissions", axis=alt.Axis(tickMinStep=1)),
+            y=alt.Y("category:N", sort="-x", title=None, axis=alt.Axis(labelLimit=220)),
+            tooltip=[alt.Tooltip("category:N", title=title), "count:Q"],
+        )
+        .properties(height=plot_height)
+    )
+    container.altair_chart(chart, width="stretch", height=plot_height + COUNTS_CHROME_HEIGHT)
+
+
+def sidebar_source() -> tuple[str, str, str, int]:
+    st.sidebar.header("Data source")
+    api_url = os.environ.get("WHALE_AUTH_API_URL", "")
+    if api_url:
+        # Configured deployment: the source is fixed so a viewer cannot point the
+        # server-side API token at a URL of their choosing.
+        st.sidebar.caption(f"Service API at `{api_url}`")
+        source, location = "api", api_url
+        token = os.environ.get("WHALE_AUTH_API_TOKEN", "")
+        if not token:
+            token = st.sidebar.text_input("API token", type="password")
+    else:
+        source = st.sidebar.radio(
+            "Read from",
+            ["sqlite", "api"],
+            format_func={"api": "Service API", "sqlite": "SQLite file"}.get,
+        )
+        if source == "api":
+            location = st.sidebar.text_input("API base URL", "http://localhost:8080")
+            token = st.sidebar.text_input("API token", type="password")
+    if source == "api":
+        limit = st.sidebar.slider("Max submissions", 10, API_MAX_LIMIT, API_MAX_LIMIT, step=10)
+    else:
+        location = st.sidebar.text_input(
+            "Database path", os.environ.get("DATABASE_PATH", "./data/questionnaires.sqlite3")
+        )
+        token = ""
+        limit = st.sidebar.number_input("Max submissions", 1, 1_000_000, 10_000)
+    if st.sidebar.button("Refresh"):
+        load_submissions.clear()
+    return source, location, token, int(limit)
+
+
+def apply_filters(frame: pd.DataFrame) -> pd.DataFrame:
+    first_day = frame["submitted_at"].min().date()
+    last_day = frame["submitted_at"].max().date()
+
+    cols = st.columns([2, 2, 2, 2, 1.3])
+    date_range = cols[0].date_input(
+        "Submitted between", (first_day, last_day), min_value=first_day, max_value=last_day
+    )
+    positions = cols[1].multiselect("Position", [p.value for p in Position])
+    affiliations = cols[2].multiselect(
+        "SciLifeLab affiliation", [a.value for a in SciLifeLabAffiliation]
+    )
+    uses = cols[3].multiselect("Planned use", [u.value for u in PlannedUse])
+    slack_only = cols[4].toggle("Slack opt-in", help="Only submissions that asked for a Slack invitation")
+    search = st.text_input(
+        "Search organisation, email or free-text answers", placeholder="e.g. Uppsala"
+    )
+
+    mask = pd.Series(True, index=frame.index)
+    if isinstance(date_range, tuple) and len(date_range) == 2:
+        start, end = date_range
+        days = frame["submitted_at"].dt.date
+        mask &= (days >= start) & (days <= end)
+    if positions:
+        mask &= frame["positions"].apply(lambda values: bool(set(values) & set(positions)))
+    if affiliations:
+        mask &= frame["affiliation"].isin(affiliations)
+    if uses:
+        mask &= frame["planned_uses"].apply(lambda values: bool(set(values) & set(uses)))
+    if slack_only:
+        mask &= frame["add_to_slack"]
+    if search:
+        text_columns = [
+            "organisation",
+            "contact_email",
+            "position_other",
+            "affiliation_other",
+            "planned_use_other",
+        ]
+        haystack = frame[text_columns].fillna("").agg(" ".join, axis=1)
+        mask &= haystack.str.contains(search, case=False, regex=False)
+    return frame[mask]
+
+
+def render_overview(frame: pd.DataFrame) -> None:
+    week_ago = pd.Timestamp(date.today() - timedelta(days=7), tz="UTC")
+    kpis = st.columns(4)
+    kpis[0].metric("Submissions", len(frame))
+    kpis[1].metric("Last 7 days", int((frame["submitted_at"] >= week_ago).sum()))
+    kpis[2].metric("Organisations", frame["organisation"].str.casefold().nunique())
+    kpis[3].metric("Slack opt-ins", int(frame["add_to_slack"].sum()))
+
+    per_day = (
+        frame.set_index("submitted_at")
+        .resample("D")
+        .size()
+        .rename("count")
+        .rename_axis("day")
+    )
+    last_day = per_day.index.max()
+    first_day = min(per_day.index.min(), last_day - pd.Timedelta(days=MIN_DAYS - 1))
+    per_day = (
+        per_day.reindex(pd.date_range(first_day, last_day, freq="D"), fill_value=0)
+        .rename_axis("day")
+        .reset_index()
+    )
+    st.altair_chart(
+        alt.Chart(per_day, title="Submissions per day")
+        .mark_bar(color=BAR_COLOR, cornerRadiusEnd=4, width={"band": 0.8})
+        .encode(
+            x=alt.X(
+                "yearmonthdate(day):T",
+                title=None,
+                axis=alt.Axis(format="%b %d", labelAngle=0),
+            ),
+            y=alt.Y("count:Q", title="Submissions", axis=alt.Axis(tickMinStep=1)),
+            tooltip=[alt.Tooltip("yearmonthdate(day):T", title="Day"), "count:Q"],
+        )
+        .properties(height=220),
+        width="stretch",
+        height=220 + CHROME_HEIGHT,
+    )
+
+    left, right = st.columns(2)
+    render_counts(left, frame["positions"].explode().value_counts(), "Positions")
+    render_counts(right, frame["planned_uses"].explode().value_counts(), "Planned uses")
+    render_counts(left, frame["affiliation"].value_counts(), "SciLifeLab affiliation")
+    render_counts(right, frame["organisation"].value_counts().head(15), "Top organisations")
+
+
+def render_table(frame: pd.DataFrame) -> None:
+    display = frame.assign(
+        positions=frame["positions"].str.join(", "),
+        planned_uses=frame["planned_uses"].str.join(", "),
+    )
+    st.dataframe(
+        display,
+        hide_index=True,
+        width="stretch",
+        column_config={
+            "id": st.column_config.TextColumn("ID", width="small"),
+            "submitted_at": st.column_config.DatetimeColumn(
+                "Submitted (UTC)", format="YYYY-MM-DD HH:mm"
+            ),
+            "organisation": "Organisation",
+            "positions": "Positions",
+            "position_other": "Position (other)",
+            "affiliation": "Affiliation",
+            "affiliation_other": "Affiliation (other)",
+            "planned_uses": "Planned uses",
+            "planned_use_other": "Planned use (other)",
+            "add_to_slack": st.column_config.CheckboxColumn("Slack"),
+            "contact_email": "Contact email",
+        },
+    )
+    st.download_button(
+        "Download CSV",
+        display.to_csv(index=False).encode(),
+        file_name=f"questionnaire-submissions-{date.today().isoformat()}.csv",
+        mime="text/csv",
+    )
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def session_user(base_url: str, token: str) -> SessionUser | None:
+    # Short TTL: a removed admin loses access within a minute.
+    return fetch_session_user(base_url, token)
+
+
+def require_login() -> None:
+    """Admit only Open WebUI administrators, based on their Open WebUI session."""
+
+    open_webui_url = os.environ.get("OPENWEBUI_URL", "")
+    if not open_webui_url:
+        if os.environ.get("DASHBOARD_REQUIRE_LOGIN", "").lower() == "true":
+            st.error("Login is required but `OPENWEBUI_URL` is not configured.")
+            st.stop()
+        return  # Local use without login.
+
+    login_url = os.environ.get("OPENWEBUI_LOGIN_URL", "/auth")
+    try:
+        user = session_user(open_webui_url, st.context.cookies.get(SESSION_COOKIE) or "")
+    except OpenWebUIUnavailable as error:
+        st.error(f"Could not check your Open WebUI session: {error}")
+        st.stop()
+
+    if user is None:
+        st.write("Sign in to Open WebUI as an administrator, then reload this page.")
+        st.link_button("Sign in to Open WebUI", login_url, type="primary")
+        st.stop()
+    if not user.is_admin:
+        st.error(f"{user.email or 'This account'} is not an Open WebUI administrator.")
+        st.stop()
+
+    st.sidebar.caption(f"Signed in to Open WebUI as {user.email}")
+
+
+def main() -> None:
+    st.set_page_config(page_title="Whale Auth Tools – submissions", layout="wide")
+    st.title("Questionnaire submissions")
+    require_login()
+
+    source, location, token, limit = sidebar_source()
+    if source == "api" and not token:
+        st.info("Enter an API token in the sidebar or set `WHALE_AUTH_API_TOKEN`.")
+        st.stop()
+    try:
+        frame = load_submissions(source, location, token, limit)
+    except (httpx.HTTPError, FileNotFoundError) as error:
+        st.error(f"Could not load submissions: {error}")
+        st.stop()
+
+    if frame.empty:
+        st.info("No submissions yet.")
+        st.stop()
+    if len(frame) >= limit:
+        st.warning(f"Showing the newest {limit} submissions only; older ones are not loaded.")
+
+    filtered = apply_filters(frame)
+    st.caption(f"{len(filtered)} of {len(frame)} loaded submissions match the filters.")
+    if filtered.empty:
+        st.stop()
+
+    overview, table = st.tabs(["Overview", "Submissions"])
+    with overview:
+        render_overview(filtered)
+    with table:
+        render_table(filtered)
+
+
+if __name__ == "__main__":
+    main()

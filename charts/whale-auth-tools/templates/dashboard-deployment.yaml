@@ -1,0 +1,111 @@
+{{- if .Values.dashboard.enabled }}
+{{- $openWebUI := .Values.dashboard.openWebUI }}
+{{- $basePath := include "whale-auth-tools.dashboard.basePath" . }}
+{{- $healthPath := printf "%s/_stcore/health" (ternary "" (printf "/%s" $basePath) (empty $basePath)) }}
+{{- $apiUrl := default (printf "http://%s:%v" (include "whale-auth-tools.fullname" .) .Values.service.port) .Values.dashboard.apiUrl }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "whale-auth-tools.dashboard.fullname" . }}
+  labels:
+    {{- include "whale-auth-tools.labels" . | nindent 4 }}
+    app.kubernetes.io/component: dashboard
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "whale-auth-tools.dashboard.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "whale-auth-tools.dashboard.selectorLabels" . | nindent 8 }}
+      {{- with .Values.dashboard.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "whale-auth-tools.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: dashboard
+          image: "{{ .Values.image.repository }}:{{ default .Chart.AppVersion .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["whale-auth-tools", "dashboard"]
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: 8501
+              protocol: TCP
+          env:
+            - name: WHALE_AUTH_API_URL
+              value: {{ $apiUrl | quote }}
+            - name: WHALE_AUTH_API_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.apiTokenSecret.name }}
+                  key: {{ .Values.apiTokenSecret.key }}
+            # The root filesystem is read-only; Streamlit writes under $HOME.
+            - name: HOME
+              value: /tmp
+            - name: STREAMLIT_SERVER_PORT
+              value: "8501"
+            - name: STREAMLIT_SERVER_ADDRESS
+              value: 0.0.0.0
+            - name: STREAMLIT_SERVER_HEADLESS
+              value: "true"
+            - name: STREAMLIT_BROWSER_GATHER_USAGE_STATS
+              value: "false"
+            - name: STREAMLIT_SERVER_FILE_WATCHER_TYPE
+              value: none
+            - name: STREAMLIT_CLIENT_TOOLBAR_MODE
+              value: viewer
+            - name: STREAMLIT_SERVER_BASE_URL_PATH
+              value: {{ $basePath | quote }}
+            {{- if $openWebUI.url }}
+            # Only Open WebUI administrators get in, recognised by the Open WebUI
+            # session cookie the browser sends on the shared hostname.
+            - name: OPENWEBUI_URL
+              value: {{ $openWebUI.url | quote }}
+            - name: OPENWEBUI_LOGIN_URL
+              value: {{ $openWebUI.loginUrl | quote }}
+            {{- end }}
+            {{- if or $openWebUI.url .Values.dashboard.gateway.enabled }}
+            - name: DASHBOARD_REQUIRE_LOGIN
+              value: "true"
+            {{- end }}
+          livenessProbe:
+            httpGet:
+              path: {{ $healthPath }}
+              port: http
+          readinessProbe:
+            httpGet:
+              path: {{ $healthPath }}
+              port: http
+          resources:
+            {{- toYaml .Values.dashboard.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

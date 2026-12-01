@@ -78,6 +78,47 @@ config:
   corsOrigins: ""
   docsEnabled: false
 
+# Read-only Streamlit dashboard for browsing questionnaire submissions. It
+# reads through the API Service with the API token, so it needs no access to
+# the data volume. Without openWebUI.url it has no login: reach it with
+# `kubectl port-forward` only.
+dashboard:
+  enabled: false
+  # Defaults to the in-cluster API Service.
+  apiUrl: ""
+  # Served under https://<host>/<basePath>/ (also when port-forwarded).
+  basePath: whale-dashboard
+  podAnnotations: {}
+  service:
+    port: 8501
+  # Admit only Open WebUI administrators. The dashboard forwards the browser's
+  # Open WebUI session cookie to <url>/api/v1/auths/ and checks the role, so
+  # it must be served on Open WebUI's hostname (gateway.hostnames below).
+  openWebUI:
+    # In-cluster base URL of Open WebUI, e.g. http://open-webui.openllm:8080.
+    url: ""
+    # Where signed-out visitors are sent; relative to the shared hostname.
+    loginUrl: /auth
+  gateway:
+    enabled: false
+    annotations: {}
+    parentRefs: []
+    # Must be Open WebUI's public hostname; the route only claims /<basePath>.
+    hostnames: []
+    # Client IPs/CIDRs allowed to reach the route, enforced by an NGINX Gateway
+    # Fabric SnippetsFilter (allow ...; deny all;), so NGF must run with
+    # snippets enabled. Everything else gets 403; empty allows any address.
+    # The Gateway must see real client IPs (NginxProxy rewriteClientIP) when it
+    # sits behind a load balancer or proxy.
+    allowedCIDRs: []
+  resources:
+    requests:
+      cpu: 50m
+      memory: 192Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+
 nodeSelector: {}
 tolerations: []
 affinity: {}

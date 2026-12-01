@@ -25,3 +25,22 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" }}
 {{- default "default" .Values.serviceAccount.name }}
 {{- end }}
 {{- end }}
+
+{{- define "whale-auth-tools.dashboard.fullname" -}}
+{{- printf "%s-dashboard" (include "whale-auth-tools.fullname" . | trunc 53 | trimSuffix "-") }}
+{{- end }}
+
+{{/*
+Dashboard pods use their own app.kubernetes.io/name so the API Service selector
+(name + instance) never matches them.
+*/}}
+{{- define "whale-auth-tools.dashboard.selectorLabels" -}}
+app.kubernetes.io/name: {{ printf "%s-dashboard" (include "whale-auth-tools.name" .) | trunc 63 | trimSuffix "-" }}
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/component: dashboard
+{{- end }}
+
+{{/* Dashboard URL path prefix without slashes, e.g. "whale-dashboard". */}}
+{{- define "whale-auth-tools.dashboard.basePath" -}}
+{{- .Values.dashboard.basePath | trimAll "/" -}}
+{{- end }}

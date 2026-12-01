@@ -7,7 +7,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY src ./src
-RUN pip install --no-cache-dir . && useradd --create-home --uid 10001 app
+RUN pip install --no-cache-dir ".[dashboard]" && useradd --create-home --uid 10001 app
 
 RUN mkdir -p /data && chown app:app /data
 USER app

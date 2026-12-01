@@ -9,5 +9,23 @@ services:
       - whale_auth_data:/data
     restart: unless-stopped
 
+  # Read-only submissions dashboard at http://localhost:8501. It has no login,
+  # so it is bound to localhost only.
+  dashboard:
+    build: .
+    command: ["whale-auth-tools", "dashboard"]
+    env_file:
+      - .env
+    environment:
+      WHALE_AUTH_API_URL: http://whale-auth-tools:8080
+      STREAMLIT_SERVER_ADDRESS: 0.0.0.0
+      STREAMLIT_SERVER_HEADLESS: "true"
+      STREAMLIT_BROWSER_GATHER_USAGE_STATS: "false"
+    ports:
+      - "127.0.0.1:8501:8501"
+    depends_on:
+      - whale-auth-tools
+    restart: unless-stopped
+
 volumes:
   whale_auth_data:

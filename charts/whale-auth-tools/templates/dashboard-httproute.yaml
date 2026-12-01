@@ -1,0 +1,50 @@
+{{- if and .Values.dashboard.enabled .Values.dashboard.gateway.enabled -}}
+{{- if not .Values.dashboard.gateway.parentRefs }}
+{{- fail "dashboard.gateway.parentRefs must identify at least one Gateway listener" }}
+{{- end }}
+{{- if not .Values.dashboard.openWebUI.url }}
+{{- fail "dashboard.gateway.enabled requires dashboard.openWebUI.url: only Open WebUI admins may see the dashboard" }}
+{{- end }}
+{{- if not .Values.dashboard.gateway.hostnames }}
+{{- fail "dashboard.gateway.hostnames must be Open WebUI's hostname, so the browser sends its session cookie" }}
+{{- end }}
+{{- $basePath := include "whale-auth-tools.dashboard.basePath" . }}
+{{- if not $basePath }}
+{{- fail "dashboard.basePath must be set so the route does not take over Open WebUI's hostname" }}
+{{- end }}
+{{- $fullName := include "whale-auth-tools.dashboard.fullname" . -}}
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ $fullName }}
+  labels:
+    {{- include "whale-auth-tools.labels" . | nindent 4 }}
+    app.kubernetes.io/component: dashboard
+  {{- with .Values.dashboard.gateway.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  parentRefs:
+    {{- toYaml .Values.dashboard.gateway.parentRefs | nindent 4 }}
+  {{- with .Values.dashboard.gateway.hostnames }}
+  hostnames:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /{{ $basePath }}
+      {{- if .Values.dashboard.gateway.allowedCIDRs }}
+      filters:
+        - type: ExtensionRef
+          extensionRef:
+            group: gateway.nginx.org
+            kind: SnippetsFilter
+            name: {{ $fullName }}-ip-allowlist
+      {{- end }}
+      backendRefs:
+        - name: {{ $fullName }}
+          port: {{ .Values.dashboard.service.port }}
+{{- end }}

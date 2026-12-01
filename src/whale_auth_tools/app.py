@@ -1,6 +1,7 @@
 """FastAPI application for ALTCHA and OpenLLM registration intake."""
 
 from contextlib import asynccontextmanager
+from importlib.metadata import version
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -40,7 +41,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(
         title="Whale Auth Tools",
         description="ALTCHA and OpenLLM questionnaire intake API.",
-        version="0.1.0",
+        version=version("whale-auth-tools"),
         lifespan=lifespan,
         docs_url="/docs" if runtime_settings.docs_enabled else None,
         redoc_url=None,

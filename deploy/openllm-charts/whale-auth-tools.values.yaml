@@ -2,9 +2,9 @@
 # release. Keep the three secret values in an external secret manager; this
 # chart only references the already-created Kubernetes Secret.
 
+# No image.tag: the chart pulls the image published for its appVersion.
 image:
   repository: ghcr.io/scilifelabdatacentre/whale-auth-tools
-  tag: "0.1.0"
 
 apiTokenSecret:
   name: whale-auth-tools-secrets
@@ -34,3 +34,36 @@ config:
   # this service directly through a restricted gateway.
   corsOrigins: https://openllm.example.org
   docsEnabled: false
+
+# Read-only submissions dashboard at https://openllm.scilifelab.se/whale-dashboard/,
+# on Open WebUI's hostname so that only signed-in Open WebUI administrators get
+# in, and only from the allowed client networks (NGINX Gateway Fabric
+# SnippetsFilter, like serve-charts).
+dashboard:
+  enabled: true
+  openWebUI:
+    # In-cluster Service of the Open WebUI release.
+    url: http://open-webui.openllm.svc.cluster.local:8080
+  gateway:
+    enabled: true
+    # Same parents and hostnames as the existing open-webui HTTPRoute, so the
+    # browser sends Open WebUI's session cookie to /whale-dashboard.
+    parentRefs:
+      - group: gateway.networking.k8s.io
+        kind: Gateway
+        name: default
+        namespace: gateway
+        port: 443
+      - group: gateway.networking.k8s.io
+        kind: ListenerSet
+        name: open-webui-listener
+        namespace: openllm
+        port: 443
+    hostnames:
+      - openllm.scilifelab.se
+      - openllm.gw.scilifelab-2-prod.sys.kth.se
+    allowedCIDRs:
+      - "10.0.0.0/8"
+      - "130.238.0.0/16"
+      - "130.237.0.0/16"
+      - "130.229.0.0/16"

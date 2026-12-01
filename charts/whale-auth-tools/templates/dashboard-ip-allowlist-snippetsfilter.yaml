@@ -1,0 +1,23 @@
+{{- if and .Values.dashboard.enabled .Values.dashboard.gateway.enabled .Values.dashboard.gateway.allowedCIDRs -}}
+# Same pattern as serve-charts' ip-whitelist-snippetsfilter: raw NGINX allow /
+# deny directives, attached to the dashboard route as an ExtensionRef filter.
+apiVersion: gateway.nginx.org/v1alpha1
+kind: SnippetsFilter
+metadata:
+  name: {{ include "whale-auth-tools.dashboard.fullname" . }}-ip-allowlist
+  labels:
+    {{- include "whale-auth-tools.labels" . | nindent 4 }}
+    app.kubernetes.io/component: dashboard
+spec:
+  snippets:
+    - context: http.server.location
+      value: |
+        {{- range .Values.dashboard.gateway.allowedCIDRs }}
+        {{- /* Values go straight into NGINX config: accept only IPs/CIDRs. */}}
+        {{- if not (regexMatch "^([0-9]{1,3}\\.){3}[0-9]{1,3}(/[0-9]{1,2})?$|^[0-9a-fA-F:]+(/[0-9]{1,3})?$" (toString .)) }}
+        {{- fail (printf "dashboard.gateway.allowedCIDRs: %q is not an IP address or CIDR" (toString .)) }}
+        {{- end }}
+        allow {{ . }};
+        {{- end }}
+        deny all;
+{{- end }}

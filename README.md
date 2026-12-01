@@ -36,7 +36,8 @@ cp .env.example .env
 docker compose up --build
 ```
 
-The service listens on `http://localhost:8080`. Health checks are intentionally
+The service listens on `http://localhost:8080`, and the
+[submissions dashboard](#submissions-dashboard) is at `http://localhost:8501`. Health checks are intentionally
 public at `/healthz` and `/readyz`; every `/api/v1/...` route requires
 `Authorization: Bearer <token>`.
 
@@ -60,10 +61,23 @@ publish to GHCR with `latest` and full commit SHA tags:
 docker pull ghcr.io/scilifelabdatacentre/whale-auth-tools:latest
 ```
 
+Pushing a `v<version>` tag publishes a release image tagged `<version>`. The
+tag must match both `version` in `pyproject.toml` and `appVersion` in
+`charts/whale-auth-tools/Chart.yaml`, or the workflow fails. The chart pulls
+the image for its `appVersion` by default, so Helm deployments need no
+`image.tag`:
+
+```sh
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+To release, bump the three versions together, then push the `v*` tag before
+the `helm-v*` tag, so the chart's image exists before the chart is published.
+
 Publication uses the built-in `GITHUB_TOKEN` with `packages: write`; no extra
-repository secret is needed. For Helm deployments, set `image.tag` to the
-published commit SHA. For anonymous pulls, set the GHCR package visibility to
-public; otherwise configure registry authentication.
+repository secret is needed. For anonymous pulls, set the GHCR package
+visibility to public; otherwise configure registry authentication.
 
 ## API
 
@@ -96,6 +110,70 @@ curl http://localhost:8080/api/v1/questionnaire/submissions \
     "addToSlack": false
   }'
 ```
+
+## Submissions dashboard
+
+A read-only [Streamlit](https://streamlit.io/) dashboard for browsing
+questionnaire submissions lives in
+[`src/whale_auth_tools/dashboard.py`](src/whale_auth_tools/dashboard.py). It
+shows headline counts, submissions per day, breakdowns by position, planned
+use, affiliation, and organisation, and a filterable table with CSV export.
+
+```sh
+pip install -e '.[dashboard]'
+
+# Against a running service (for example a `kubectl port-forward`):
+WHALE_AUTH_API_URL=http://localhost:8080 WHALE_AUTH_API_TOKEN=... \
+  whale-auth-tools dashboard
+
+# Or directly against a local SQLite file:
+DATABASE_PATH=./data/questionnaires.sqlite3 whale-auth-tools dashboard
+```
+
+When `WHALE_AUTH_API_URL` is set, the data source is fixed and cannot be
+changed from the UI, so viewers cannot send the server-side token elsewhere.
+
+The container image includes the dashboard. In Helm, set
+`dashboard.enabled=true` to run it as a separate Deployment and Service that
+reads from the in-cluster API with the existing API token Secret. It is served
+under `/<dashboard.basePath>/`, which defaults to `/whale-dashboard/`:
+
+```sh
+kubectl -n openllm port-forward svc/<release>-whale-auth-tools-dashboard 8501
+# then open http://localhost:8501/whale-dashboard/
+```
+
+### Access for Open WebUI administrators
+
+Set `dashboard.openWebUI.url` to Open WebUI's in-cluster URL and only Open
+WebUI administrators can use the dashboard. No separate account or password is
+needed:
+
+1. The dashboard is served on Open WebUI's own hostname, under
+   `/whale-dashboard/`, so the browser also sends it Open WebUI's HttpOnly
+   `token` session cookie.
+2. The dashboard sends that token to Open WebUI's `GET /api/v1/auths/` and
+   admits the visitor only if the returned `role` is `admin`. The answer is
+   cached for at most a minute.
+3. Visitors without a session are sent to Open WebUI's sign-in page
+   (`dashboard.openWebUI.loginUrl`). Signed-in non-admins are refused. If Open
+   WebUI is unreachable, access is denied.
+
+`dashboard.gateway.enabled=true` publishes the dashboard through an `HTTPRoute`
+that claims only `/<basePath>` on Open WebUI's hostname
+(`dashboard.gateway.hostnames`). The chart refuses to render the route without
+`dashboard.openWebUI.url`. `dashboard.gateway.allowedCIDRs` limits the route
+to those client networks. It uses an NGINX Gateway Fabric `SnippetsFilter`
+with `allow` and `deny all` directives, as in serve-charts. This requires
+snippets to be enabled in NGINX Gateway Fabric.
+
+The IP allowlist checks the client address the Gateway sees. If the Gateway
+sits behind a load balancer, configure NginxProxy `rewriteClientIP` so that
+address is the real client IP and not the load balancer's.
+
+Over the API, the dashboard loads at most the newest 500 submissions, which is
+the API's list limit. Reading SQLite directly has no such cap. Without
+`OPENWEBUI_URL`, the dashboard has no login, so run it only locally in that mode.
 
 ## Open WebUI integration
 
@@ -152,8 +230,8 @@ The tag must match `version` in `charts/whale-auth-tools/Chart.yaml`. Bump that
 version for each new chart release, commit the changes, and push the matching tag:
 
 ```sh
-git tag helm-v0.1.0
-git push origin helm-v0.1.0
+git tag helm-v0.0.3
+git push origin helm-v0.0.3
 ```
 
 The workflow uses the built-in `GITHUB_TOKEN` with `packages: write`; no extra
@@ -166,7 +244,7 @@ After publication, install the chart with:
 ```sh
 helm upgrade --install whale-auth-tools \
   oci://ghcr.io/scilifelabdatacentre/whale-auth-tools/charts/whale-auth-tools \
-  --version 0.1.0 \
+  --version 0.0.3 \
   --namespace openllm --create-namespace \
   --set apiTokenSecret.name=whale-auth-tools-secrets \
   --set altchaSecret.name=whale-auth-tools-secrets
