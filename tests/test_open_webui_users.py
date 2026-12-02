@@ -30,20 +30,38 @@ def pending_user(submission_id: str | None = SUBMISSION_ID, role: str = "pending
     return {"id": "u1", "email": "a@x.org", "name": "A", "role": role, "info": info}
 
 
-def test_accounts_are_keyed_by_casefolded_email_with_admin_token():
+def test_accounts_are_keyed_by_casefolded_email_with_group_names():
     seen: list[httpx.Request] = []
+    other = pending_user() | {"id": "u2", "email": "b@x.org"}
     client = client_for(
-        {("GET", "/api/v1/users/all"): (200, {"users": [pending_user() | {"email": "A@X.org"}], "total": 1})},
+        {
+            ("GET", "/api/v1/users/all"): (200, {"users": [pending_user() | {"email": "A@X.org"}, other], "total": 2}),
+            ("GET", "/api/v1/groups/"): (200, [{"id": "g1", "name": "email-verified"}, {"id": "g2", "name": "account-verified"}]),
+            ("POST", "/api/v1/groups/id/g1/users"): (200, [{"id": "u1"}, {"id": "u2"}]),
+            ("POST", "/api/v1/groups/id/g2/users"): (200, [{"id": "u1"}]),
+        },
         seen,
     )
     accounts = fetch_accounts("http://owui/", "jwt", client=client)
-    assert accounts == {"a@x.org": Account(id="u1", email="A@X.org", role="pending")}
-    assert seen[0].headers["Authorization"] == "Bearer jwt"
+    assert accounts == {
+        "a@x.org": Account(id="u1", email="A@X.org", role="pending", groups=("account-verified", "email-verified")),
+        "b@x.org": Account(id="u2", email="b@x.org", role="pending", groups=("email-verified",)),
+    }
+    assert all(request.headers["Authorization"] == "Bearer jwt" for request in seen)
 
 
-@pytest.mark.parametrize("status,body", [(401, None), (500, None), (200, {"users": [{"id": "u1"}]})])
-def test_account_lookup_fails_closed(status, body):
-    client = client_for({("GET", "/api/v1/users/all"): (status, body)})
+@pytest.mark.parametrize(
+    "users,groups",
+    [
+        ((401, None), (200, [])),
+        ((500, None), (200, [])),
+        ((200, {"users": [{"id": "u1"}]}), (200, [])),
+        ((200, {"users": []}), (403, None)),
+        ((200, {"users": []}), (200, [{"name": "no id"}])),
+    ],
+)
+def test_account_lookup_fails_closed(users, groups):
+    client = client_for({("GET", "/api/v1/users/all"): users, ("GET", "/api/v1/groups/"): groups})
     with pytest.raises(OpenWebUIUnavailable):
         fetch_accounts("http://owui", "jwt", client=client)
 
@@ -98,8 +116,9 @@ def test_dashboard_matches_submissions_to_accounts_by_email():
     from whale_auth_tools.dashboard import NO_ACCOUNT, UNKNOWN, with_account_status
 
     frame = pd.DataFrame({"contact_email": ["A@x.org", "b@x.org", None]})
-    accounts = {"a@x.org": Account(id="u1", email="a@x.org", role="pending")}
+    accounts = {"a@x.org": Account(id="u1", email="a@x.org", role="pending", groups=("email-verified",))}
     matched = with_account_status(frame, accounts)
     assert matched["account_status"].tolist() == ["pending", NO_ACCOUNT, NO_ACCOUNT]
+    assert matched["account_groups"].tolist() == [["email-verified"], [], []]
     assert matched["account_id"].tolist()[0] == "u1"
     assert with_account_status(frame, None)["account_status"].tolist() == [UNKNOWN] * 3

@@ -14,7 +14,7 @@ wrong account.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 
 import httpx
@@ -25,6 +25,8 @@ PENDING_ROLE = "pending"
 APPROVED_ROLE = "user"
 # Key in an Open WebUI user's info set by the registration_questionnaire Function.
 QUESTIONNAIRE_INFO_KEY = "scilifelab_questionnaire"
+# Group the account_approval_notification Function adds approved users to.
+ACCOUNT_VERIFIED_GROUP = "account-verified"
 
 
 @dataclass(frozen=True)
@@ -32,6 +34,7 @@ class Account:
     id: str
     email: str
     role: str
+    groups: tuple[str, ...] = field(default=())
 
 
 class ApprovalOutcome(str, Enum):
@@ -79,16 +82,30 @@ def _json(response: httpx.Response, what: str):
 def fetch_accounts(
     base_url: str, token: str, *, client: httpx.Client | None = None
 ) -> dict[str, Account]:
-    """Return all Open WebUI accounts keyed by lower-cased email."""
+    """Return all Open WebUI accounts, with their group names, keyed by lower-cased email."""
 
     data = _json(_request("GET", base_url, "/api/v1/users/all", token, client=client), "users")
+    groups = _json(_request("GET", base_url, "/api/v1/groups/", token, client=client), "groups")
     try:
+        names_by_user: dict[str, list[str]] = {}
+        for group in groups:
+            members = _json(
+                _request("POST", base_url, f"/api/v1/groups/id/{group['id']}/users", token, client=client),
+                "group members",
+            )
+            for member in members:
+                names_by_user.setdefault(str(member["id"]), []).append(str(group["name"]))
         accounts = [
-            Account(id=str(item["id"]), email=str(item["email"]), role=str(item["role"]))
+            Account(
+                id=str(item["id"]),
+                email=str(item["email"]),
+                role=str(item["role"]),
+                groups=tuple(sorted(names_by_user.get(str(item["id"]), []))),
+            )
             for item in data["users"]
         ]
     except (KeyError, TypeError) as error:
-        raise OpenWebUIUnavailable("Unexpected Open WebUI user list") from error
+        raise OpenWebUIUnavailable("Unexpected Open WebUI user or group list") from error
     return {account.email.casefold(): account for account in accounts}
 
 

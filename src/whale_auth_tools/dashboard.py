@@ -43,6 +43,7 @@ from whale_auth_tools.open_webui_auth import (
     fetch_session_user,
 )
 from whale_auth_tools.open_webui_users import (
+    ACCOUNT_VERIFIED_GROUP,
     PENDING_ROLE,
     Account,
     approve_pending_user,
@@ -132,6 +133,7 @@ def with_account_status(frame: pd.DataFrame, accounts: dict[str, Account] | None
             lambda item: item.role if item else (UNKNOWN if accounts is None else NO_ACCOUNT)
         ),
         account_id=matched.map(lambda item: item.id if item else None),
+        account_groups=matched.map(lambda item: list(item.groups) if item else []),
     )
 
 
@@ -202,7 +204,7 @@ def apply_filters(frame: pd.DataFrame) -> pd.DataFrame:
     last_day = frame["submitted_at"].max().date()
 
     has_accounts = "account_status" in frame
-    cols = st.columns([2, 2, 2, 2, 2, 1.3] if has_accounts else [2, 2, 2, 2, 1.3])
+    cols = st.columns([2, 2, 2, 2, 1.6])
     date_range = cols[0].date_input(
         "Submitted between", (first_day, last_day), min_value=first_day, max_value=last_day
     )
@@ -211,12 +213,14 @@ def apply_filters(frame: pd.DataFrame) -> pd.DataFrame:
         "SciLifeLab affiliation", [a.value for a in SciLifeLabAffiliation]
     )
     uses = cols[3].multiselect("Planned use", [u.value for u in PlannedUse])
-    statuses = []
+    slack_only = cols[4].toggle("Slack opt-in", help="Only submissions that asked for a Slack invitation")
+    pending_only = verified_only = False
     if has_accounts:
-        statuses = cols[4].multiselect(
-            "Account status", sorted(frame["account_status"].unique()), placeholder="Any"
+        pending_only = cols[4].toggle("Pending only", help="Only accounts awaiting approval")
+        verified_only = cols[4].toggle(
+            "Account verified",
+            help=f"Only accounts in the Open WebUI group '{ACCOUNT_VERIFIED_GROUP}'",
         )
-    slack_only = cols[-1].toggle("Slack opt-in", help="Only submissions that asked for a Slack invitation")
     search = st.text_input(
         "Search organisation, email or free-text answers", placeholder="e.g. Uppsala"
     )
@@ -232,8 +236,10 @@ def apply_filters(frame: pd.DataFrame) -> pd.DataFrame:
         mask &= frame["affiliation"].isin(affiliations)
     if uses:
         mask &= frame["planned_uses"].apply(lambda values: bool(set(values) & set(uses)))
-    if statuses:
-        mask &= frame["account_status"].isin(statuses)
+    if pending_only:
+        mask &= frame["account_status"] == PENDING_ROLE
+    if verified_only:
+        mask &= frame["account_groups"].apply(lambda groups: ACCOUNT_VERIFIED_GROUP in groups)
     if slack_only:
         mask &= frame["add_to_slack"]
     if search:
@@ -298,11 +304,16 @@ def render_overview(frame: pd.DataFrame) -> None:
     render_counts(right, frame["organisation"].value_counts().head(15), "Top organisations")
 
 
+LEADING_COLUMNS = ("id", "submitted_at", "account_status", "account_groups", "contact_email")
+
+
 def render_table(frame: pd.DataFrame, admin: AdminSession | None) -> None:
     display = frame.assign(
         positions=frame["positions"].str.join(", "),
         planned_uses=frame["planned_uses"].str.join(", "),
     ).drop(columns=["account_id"], errors="ignore")
+    if "account_groups" in display:
+        display["account_groups"] = display["account_groups"].str.join(", ")
     can_approve = admin is not None and "account_id" in frame
     show_approval_results()
     if can_approve:
@@ -322,6 +333,7 @@ def render_table(frame: pd.DataFrame, admin: AdminSession | None) -> None:
                 "Submitted (UTC)", format="YYYY-MM-DD HH:mm"
             ),
             "account_status": "Account",
+            "account_groups": "Groups",
             "organisation": "Organisation",
             "positions": "Positions",
             "position_other": "Position (other)",
@@ -334,14 +346,10 @@ def render_table(frame: pd.DataFrame, admin: AdminSession | None) -> None:
         },
         column_order=[
             column
-            for column in ["id", "submitted_at", "account_status", "contact_email"]
+            for column in LEADING_COLUMNS
             if column in display
         ]
-        + [
-            column
-            for column in display.columns
-            if column not in ("id", "submitted_at", "account_status", "contact_email")
-        ],
+        + [column for column in display.columns if column not in LEADING_COLUMNS],
     )
 
     left, right = st.columns([1, 3], vertical_alignment="center")

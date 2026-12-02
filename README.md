@@ -68,8 +68,8 @@ the image for its `appVersion` by default, so Helm deployments need no
 `image.tag`:
 
 ```sh
-git tag v0.3.0
-git push origin v0.3.0
+git tag v0.4.0
+git push origin v0.4.0
 ```
 
 To release, bump the three versions together, then push the `v*` tag before
@@ -176,15 +176,19 @@ address is the real client IP and not the load balancer's.
 
 With `OPENWEBUI_URL` set, the submissions table has an **Account** column with
 the Open WebUI role of the account each submission belongs to (`pending`,
-`user`, `admin`, or `no account`). Administrators select rows and choose
-**Approve selected** to give the pending accounts among them the role `user`.
+`user`, `admin`, or `no account`) and a **Groups** column with its Open WebUI
+groups. The **Pending only** and **Account verified** filters narrow the table
+to accounts awaiting approval or to members of the `account-verified` group.
+Administrators select rows and choose **Approve selected** to give the pending
+accounts among them the role `user`.
 
 - Submissions are matched to accounts by email. The `registration_questionnaire`
   Open WebUI Function sends the account email as `contactEmail` and records the
   submission ID in the user's `info` (`scilifelab_questionnaire`).
 - All calls use the administrator's own Open WebUI session, so Open WebUI
   checks the admin role and records who changed the role. The dashboard reads
-  accounts with `GET /api/v1/users/all`. Before each approval it re-reads the
+  accounts with `GET /api/v1/users/all` and group membership with
+  `GET /api/v1/groups/` and `POST /api/v1/groups/id/{id}/users`. Before each approval it re-reads the
   account with `GET /api/v1/users/{id}`, then calls
   `POST /api/v1/users/{id}/update` with `{"role": "user"}`.
 - An account is approved only if it is still `pending` and its recorded
