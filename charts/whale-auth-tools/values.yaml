@@ -1,5 +1,10 @@
 replicaCount: 1
 
+# Recreate avoids two pods contending for the ReadWriteOnce SQLite volume
+# during rollouts.
+strategy:
+  type: Recreate
+
 image:
   repository: ghcr.io/scilifelabdatacentre/whale-auth-tools
   pullPolicy: IfNotPresent
