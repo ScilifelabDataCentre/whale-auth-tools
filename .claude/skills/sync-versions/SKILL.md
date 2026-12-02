@@ -49,10 +49,9 @@ tag. Run `git fetch --tags` first so the tag check sees released versions.
      the current one is already released; otherwise it keeps it.
    - Never reuse a version that already has a tag.
 3. Run `versions.py set ...` and then `versions.py check`. Both must exit 0.
-4. Search the docs and overlay for hard-coded old versions and update them if
+4. Search the docs and chart for hard-coded old versions and update them if
    they describe the current release:
-   `grep -rn "<old version>" README.md deploy charts`. Do not add an
-   `image.tag` to `deploy/openllm-charts/whale-auth-tools.values.yaml`; the
-   chart pulls its `appVersion`.
+   `grep -rn "<old version>" README.md charts`. Do not set `image.tag` in
+   `charts/whale-auth-tools/values.yaml`; the chart pulls its `appVersion`.
 5. Show the user `git diff` of the version changes. Do not commit or tag unless
    asked. Publishing is the `/release` skill's job.

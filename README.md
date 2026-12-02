@@ -113,11 +113,12 @@ curl http://localhost:8080/api/v1/questionnaire/submissions \
 
 ## Submissions dashboard
 
-A read-only [Streamlit](https://streamlit.io/) dashboard for browsing
-questionnaire submissions lives in
+A [Streamlit](https://streamlit.io/) dashboard for browsing questionnaire
+submissions and approving pending Open WebUI accounts lives in
 [`src/whale_auth_tools/dashboard.py`](src/whale_auth_tools/dashboard.py). It
 shows headline counts, submissions per day, breakdowns by position, planned
 use, affiliation, and organisation, and a filterable table with CSV export.
+The dashboard never changes stored submissions.
 
 ```sh
 pip install -e '.[dashboard]'
@@ -171,6 +172,30 @@ The IP allowlist checks the client address the Gateway sees. If the Gateway
 sits behind a load balancer, configure NginxProxy `rewriteClientIP` so that
 address is the real client IP and not the load balancer's.
 
+### Approving accounts
+
+With `OPENWEBUI_URL` set, the submissions table has an **Account** column with
+the Open WebUI role of the account each submission belongs to (`pending`,
+`user`, `admin`, or `no account`). Administrators select rows and choose
+**Approve selected** to give the pending accounts among them the role `user`.
+
+- Submissions are matched to accounts by email. The `registration_questionnaire`
+  Open WebUI Function sends the account email as `contactEmail` and records the
+  submission ID in the user's `info` (`scilifelab_questionnaire`).
+- All calls use the administrator's own Open WebUI session, so Open WebUI
+  checks the admin role and records who changed the role. The dashboard reads
+  accounts with `GET /api/v1/users/all`. Before each approval it re-reads the
+  account with `GET /api/v1/users/{id}`, then calls
+  `POST /api/v1/users/{id}/update` with `{"role": "user"}`.
+- An account is approved only if it is still `pending` and its recorded
+  submission ID matches the selected submission. Otherwise it is skipped and
+  the reason is shown.
+- An approval made here works exactly like one made in Open WebUI's admin
+  panel. Open WebUI Functions that react to role changes, such as
+  `account_approval_notification`, still run.
+- If Open WebUI cannot be reached, the Account column shows `unknown` and
+  approval is disabled.
+
 Over the API, the dashboard loads at most the newest 500 submissions, which is
 the API's list limit. Reading SQLite directly has no such cap. Without
 `OPENWEBUI_URL`, the dashboard has no login, so run it only locally in that mode.
@@ -205,18 +230,14 @@ through an optional Gateway API `HTTPRoute`, not an Ingress resource.
 
 ```sh
 helm upgrade --install whale-auth-tools ./charts/whale-auth-tools \
-  --namespace openllm --create-namespace \
-  --set apiTokenSecret.name=whale-auth-tools-secrets \
-  --set altchaSecret.name=whale-auth-tools-secrets
+  --namespace openllm --create-namespace
 ```
 
 Create `whale-auth-tools-secrets` with the keys `api-token`, `hmac-secret`, and
-`hmac-key-secret`. The example overlay in
-[`deploy/openllm-charts/whale-auth-tools.values.yaml`](deploy/openllm-charts/whale-auth-tools.values.yaml)
-can be used when this chart is installed beside an OpenLLM umbrella release.
-The supplied `ScilifelabDataCentre/openllm-charts` repository could not be read
-publicly during implementation, so the overlay intentionally avoids assuming
-private chart value names.
+`hmac-key-secret`. The chart's default
+[`values.yaml`](charts/whale-auth-tools/values.yaml) is set up for the OpenLLM
+deployment beside Open WebUI in the `openllm` namespace, including the
+submissions dashboard at `https://openllm.scilifelab.se/whale-dashboard/`.
 
 Configure the route's `gateway.parentRefs` with the name, namespace, and
 listener section of the existing Gateway. `gateway.hostnames` limits the hosts

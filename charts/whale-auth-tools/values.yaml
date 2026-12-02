@@ -8,17 +8,20 @@ strategy:
 image:
   repository: ghcr.io/scilifelabdatacentre/whale-auth-tools
   pullPolicy: IfNotPresent
+  # Leave empty: the chart pulls the image published for its appVersion.
   tag: ""
 
 imagePullSecrets: []
 nameOverride: ""
 fullnameOverride: ""
 
+# Existing Kubernetes Secret holding the three secret values; keep them in an
+# external secret manager. The chart never creates secret values.
 apiTokenSecret:
-  name: ""
+  name: whale-auth-tools-secrets
   key: api-token
 altchaSecret:
-  name: ""
+  name: whale-auth-tools-secrets
   hmacSecretKey: hmac-secret
   hmacKeySecretKey: hmac-key-secret
 
@@ -53,6 +56,8 @@ gateway:
   parentRefs: []
   # Optional hostname allow-list. Omit or leave empty to accept the Gateway's
   # listener hostnames.
+  # hostnames:
+  #   - auth.openllm.example.org
   hostnames: []
   rules:
     - matches:
@@ -76,10 +81,13 @@ resources:
     memory: 512Mi
 
 config:
+  # Require a signed ALTCHA response before storing an intake answer.
   altchaRequired: true
   altchaAlgorithm: PBKDF2/SHA-256
   altchaCost: 5000
   altchaTtlSeconds: 600
+  # Public origin of the registration frontend, if it calls this service
+  # directly through a restricted gateway, e.g. https://openllm.example.org.
   corsOrigins: ""
   docsEnabled: false
 
@@ -87,8 +95,13 @@ config:
 # reads through the API Service with the API token, so it needs no access to
 # the data volume. Without openWebUI.url it has no login: reach it with
 # `kubectl port-forward` only.
+#
+# Served at https://openllm.scilifelab.se/whale-dashboard/, on Open WebUI's
+# hostname so that only signed-in Open WebUI administrators get in, and only
+# from the allowed client networks (NGINX Gateway Fabric SnippetsFilter, like
+# serve-charts).
 dashboard:
-  enabled: false
+  enabled: true
   # Defaults to the in-cluster API Service.
   apiUrl: ""
   # Served under https://<host>/<basePath>/ (also when port-forwarded).
@@ -100,22 +113,40 @@ dashboard:
   # Open WebUI session cookie to <url>/api/v1/auths/ and checks the role, so
   # it must be served on Open WebUI's hostname (gateway.hostnames below).
   openWebUI:
-    # In-cluster base URL of Open WebUI, e.g. http://open-webui.openllm:8080.
-    url: ""
+    # In-cluster base URL of the Open WebUI release's Service.
+    url: http://open-webui.openllm.svc.cluster.local:8080
     # Where signed-out visitors are sent; relative to the shared hostname.
     loginUrl: /auth
   gateway:
-    enabled: false
+    enabled: true
     annotations: {}
-    parentRefs: []
+    # Same parents and hostnames as the existing open-webui HTTPRoute, so the
+    # browser sends Open WebUI's session cookie to /<basePath>.
+    parentRefs:
+      - group: gateway.networking.k8s.io
+        kind: Gateway
+        name: default
+        namespace: gateway
+        port: 443
+      - group: gateway.networking.k8s.io
+        kind: ListenerSet
+        name: open-webui-listener
+        namespace: openllm
+        port: 443
     # Must be Open WebUI's public hostname; the route only claims /<basePath>.
-    hostnames: []
+    hostnames:
+      - openllm.scilifelab.se
+      - openllm.gw.scilifelab-2-prod.sys.kth.se
     # Client IPs/CIDRs allowed to reach the route, enforced by an NGINX Gateway
     # Fabric SnippetsFilter (allow ...; deny all;), so NGF must run with
     # snippets enabled. Everything else gets 403; empty allows any address.
     # The Gateway must see real client IPs (NginxProxy rewriteClientIP) when it
     # sits behind a load balancer or proxy.
-    allowedCIDRs: []
+    allowedCIDRs:
+      - "10.0.0.0/8"
+      - "130.238.0.0/16"
+      - "130.237.0.0/16"
+      - "130.229.0.0/16"
   resources:
     requests:
       cpu: 50m

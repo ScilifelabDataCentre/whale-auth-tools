@@ -41,8 +41,8 @@ Run all of these and stop at the first failure, reporting what failed:
    `--chart-only`, use `check --chart-only` instead.
 5. Tests pass: `python -m pytest`. Use the project's Python 3.11+ environment.
    If it is broken, say so and ask before continuing.
-6. The chart renders with the deployment overlay:
-   `helm lint charts/whale-auth-tools -f deploy/openllm-charts/whale-auth-tools.values.yaml`
+6. The chart renders with its default (deployment) values:
+   `helm lint charts/whale-auth-tools`
 7. CI for this commit passed:
    `gh run list --commit "$(git rev-parse HEAD)" --json workflowName,status,conclusion`.
    Every run must be `completed` with conclusion `success`. If runs are still
@@ -99,8 +99,7 @@ deploy it:
 ```sh
 helm upgrade --install whale-auth-tools \
   oci://ghcr.io/scilifelabdatacentre/whale-auth-tools/charts/whale-auth-tools \
-  --version <chart> --namespace openllm \
-  -f deploy/openllm-charts/whale-auth-tools.values.yaml
+  --version <chart> --namespace openllm
 ```
 
 Remind them that new GHCR packages start private. If the cluster pulls
