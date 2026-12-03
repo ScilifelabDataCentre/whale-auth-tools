@@ -5,7 +5,7 @@ from importlib.metadata import version
 from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import Depends, FastAPI, HTTPException, Request, status
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 
 from whale_auth_tools.altcha_service import (
@@ -18,6 +18,7 @@ from whale_auth_tools.models import (
     QuestionnaireSubmission,
     StoredSubmission,
     SubmissionAccepted,
+    SubmissionsDeleted,
     questionnaire_schema,
 )
 from whale_auth_tools.security import api_token_guard
@@ -121,6 +122,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 detail="limit must be between 1 and 500.",
             )
         return store.list(limit)
+
+    @app.delete(
+        "/api/v1/questionnaire/submissions",
+        response_model=SubmissionsDeleted,
+        tags=["questionnaire"],
+    )
+    async def delete_open_webui_user_submissions(
+        _: Protected,
+        open_webui_user_id: Annotated[
+            str, Query(alias="openWebUIUserId", min_length=1, max_length=200)
+        ],
+        store: QuestionnaireStore = Depends(store_for),
+    ) -> SubmissionsDeleted:
+        # The filter is required, so this route can never delete every row.
+        user_id = open_webui_user_id.strip()
+        if not user_id:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="openWebUIUserId must not be blank.",
+            )
+        return SubmissionsDeleted(deleted=store.delete_for_open_webui_user(user_id))
 
     @app.delete(
         "/api/v1/questionnaire/submissions/{submission_id}",

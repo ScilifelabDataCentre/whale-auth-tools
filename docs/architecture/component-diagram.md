@@ -13,7 +13,7 @@ flowchart LR
     subgraph openllm["OpenLLM (namespace openllm)"]
         subgraph owui["Open WebUI deployment"]
             gate["ALTCHA gate<br/>(NGINX sidecar)"]
-            openwebui["Open WebUI<br/>+ gate and registration<br/>Event Functions"]
+            openwebui["Open WebUI<br/>+ gate, registration and<br/>cleanup Event Functions"]
         end
         redis[("Redis")]
 
@@ -25,7 +25,7 @@ flowchart LR
     end
 
     users --> gate --> openwebui
-    openwebui -- "ALTCHA challenge / verify,<br/>questionnaire" --> api
+    openwebui -- "ALTCHA challenge / verify,<br/>questionnaire, delete on<br/>account deletion" --> api
     openwebui -- "clearance" --> redis
     api --> db
 
@@ -47,7 +47,9 @@ flowchart LR
   browser's clearance in Redis. Signup and signin always require clearance.
 - **Registration.** When someone registers, Open WebUI's registration Event
   Function shows the questionnaire, submits the answers to this API, and the
-  new account waits as `pending` until an administrator approves it.
+  new account waits as `pending` until an administrator approves it. The
+  answers carry the account's ID, and when the account is deleted in Open WebUI
+  a cleanup Event Function asks this API to delete them.
 - **Dashboard.** Served under `/whale-dashboard/` on Open WebUI's hostname, it
   admits only Open WebUI administrators and reads submissions through the API.
   It shows each submission's account status and lets administrators approve

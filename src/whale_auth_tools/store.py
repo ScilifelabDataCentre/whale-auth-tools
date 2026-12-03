@@ -75,6 +75,17 @@ class QuestionnaireStore:
             ).rowcount
         return deleted == 1
 
+    def delete_for_open_webui_user(self, user_id: str) -> int:
+        """Delete every submission linked to an Open WebUI account, including retries."""
+        with self._connect() as connection:
+            return connection.execute(
+                """
+                DELETE FROM questionnaire_submissions
+                WHERE json_extract(response_json, '$.openWebUIUserId') = ?
+                """,
+                (user_id,),
+            ).rowcount
+
     def _connect(self) -> sqlite3.Connection:
         return sqlite3.connect(self.database_path, timeout=10)
 

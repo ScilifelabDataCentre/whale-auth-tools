@@ -55,6 +55,9 @@ class QuestionnaireSubmission(BaseModel):
     planned_use_other: LongText | None = Field(default=None, alias="plannedUseOther")
     add_to_slack: bool = Field(alias="addToSlack")
     contact_email: EmailStr | None = Field(default=None, alias="contactEmail")
+    # Set by the registration_questionnaire Function so the submission can be
+    # deleted when the Open WebUI account is deleted.
+    open_webui_user_id: ShortText | None = Field(default=None, alias="openWebUIUserId")
     altcha_payload: str | None = Field(default=None, alias="altchaPayload", exclude=True)
 
     @model_validator(mode="after")
@@ -93,6 +96,12 @@ class StoredSubmission(SubmissionAccepted):
     planned_use_other: str | None = Field(alias="plannedUseOther")
     add_to_slack: bool = Field(alias="addToSlack")
     contact_email: EmailStr | None = Field(alias="contactEmail")
+    # Default None: rows stored before this field existed have no key.
+    open_webui_user_id: str | None = Field(default=None, alias="openWebUIUserId")
+
+
+class SubmissionsDeleted(BaseModel):
+    deleted: int
 
 
 class QuestionnaireSchema(BaseModel):

@@ -90,6 +90,7 @@ configuration. Production can disable it with `DOCS_ENABLED=false`.
 | `POST` | `/api/v1/questionnaire/submissions` | Store a questionnaire response |
 | `GET` | `/api/v1/questionnaire/submissions` | List responses for an approval workflow |
 | `DELETE` | `/api/v1/questionnaire/submissions/{id}` | Delete one response |
+| `DELETE` | `/api/v1/questionnaire/submissions?openWebUIUserId={id}` | Delete every response linked to a deleted Open WebUI account; returns `{"deleted": n}` |
 | `POST` | `/api/v1/altcha/secrets` | Generate a new pair of ALTCHA HMAC secrets |
 | `POST` | `/api/v1/altcha/challenge` | Create an ALTCHA v2 challenge |
 | `POST` | `/api/v1/altcha/verify` | Verify an ALTCHA payload |
@@ -184,7 +185,10 @@ accounts among them the role `user`.
 
 - Submissions are matched to accounts by email. The `registration_questionnaire`
   Open WebUI Function sends the account email as `contactEmail` and records the
-  submission ID in the user's `info` (`scilifelab_questionnaire`).
+  submission ID in the user's `info` (`scilifelab_questionnaire`). It also
+  sends the account ID as `openWebUIUserId`, which the
+  `questionnaire_data_cleanup` Function uses to delete the account's
+  submissions when the account is deleted in Open WebUI.
 - All calls use the administrator's own Open WebUI session, so Open WebUI
   checks the admin role and records who changed the role. The dashboard reads
   accounts with `GET /api/v1/users/all` and group membership with
